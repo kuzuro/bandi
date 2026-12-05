@@ -1,0 +1,24 @@
+# main 푸시·PR 시 릴리스 빌드가 깨지지 않았는지 확인
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: 빌드
+        run: dotnet build -c Release
