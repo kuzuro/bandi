@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Drawing.Drawing2D;
+using Microsoft.Win32;
 
 namespace Bandi;
 
@@ -14,6 +16,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly OverlayForm _overlayForm;
     private readonly MouseHook _mouseHook;
     private readonly HotkeyManager _hotkeyManager;
+    private readonly System.Windows.Forms.Timer _singleClickTimer;
     private readonly ToolStripMenuItem _toggleHighlightItem;
     private readonly ToolStripMenuItem _startupItem;
     private SettingsForm? _settingsForm;
@@ -25,6 +28,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _settings = AppSettings.Load();
 
         ApplyCursorSizeOnStartup();
+
+        // 커서 색상도 전역 마우스 훅을 켜기 전에 적용 (커서 다시 불러오기에 시간이 걸릴 수 있음)
+        if (CursorColorManager.IsTint(_settings.GetCursorColor()))
+        {
+            CursorColorManager.Apply(_settings.GetCursorColor(), _settings.CursorBaseSize);
+        }
+        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
         // schtasks 조회는 수백 ms가 걸릴 수 있으므로 전역 마우스 훅을 켜기 전에 끝낸다.
         // (훅이 켜진 상태에서 UI 스레드가 막히면 시스템 전체 마우스가 끊기고, 오래 걸리면 Windows가 훅을 제거한다)
@@ -69,23 +79,50 @@ internal sealed class TrayApplicationContext : ApplicationContext
             Visible = true
         };
         _trayIcon.MouseClick += OnTrayMouseClick;
+        _trayIcon.MouseDoubleClick += OnTrayMouseDoubleClick;
+
+        _singleClickTimer = new System.Windows.Forms.Timer { Interval = SystemInformation.DoubleClickTime };
+        _singleClickTimer.Tick += (_, _) =>
+        {
+            _singleClickTimer.Stop();
+            OnToggleHighlight(null, EventArgs.Empty);
+        };
 
         SyncState();
 
-        // 모든 초기화가 끝난 뒤 마지막에 전역 마우스 훅 시작
-        _mouseHook.Start();
+        // 모든 초기화가 끝난 뒤 마지막에 전역 마우스 훅 시작.
+        // 실패해도 강조 원은 렌더 타이머가 커서 위치를 직접 읽어 동작하지만 클릭 표시는 불가하므로 안내
+        if (!_mouseHook.Start())
+        {
+            _trayIcon.ShowBalloonTip(
+                5000,
+                "bandi",
+                "마우스 감지를 시작하지 못해 클릭 표시가 동작하지 않습니다. bandi를 다시 실행해 주세요.",
+                ToolTipIcon.Warning);
+        }
     }
 
     private void OnTrayMouseClick(object? sender, MouseEventArgs e)
     {
         if (e.Button == MouseButtons.Left)
         {
-            OnToggleHighlight(sender, EventArgs.Empty);
+            // 더블클릭의 첫 클릭일 수 있으므로 더블클릭 판정 시간이 지난 뒤에 토글
+            _singleClickTimer.Stop();
+            _singleClickTimer.Start();
         }
         else if (e.Button == MouseButtons.Middle)
         {
             OnOpenSettings(sender, EventArgs.Empty);
         }
+    }
+
+    private void OnTrayMouseDoubleClick(object? sender, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+
+        // 첫 클릭으로 예약된 강조 토글을 취소하고 설정 창 열기
+        _singleClickTimer.Stop();
+        OnOpenSettings(sender, EventArgs.Empty);
     }
 
     private void OnToggleHighlight(object? sender, EventArgs e)
@@ -141,7 +178,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _settings,
             SyncState,
             rect => _overlayForm.SuppressedScreenRect = rect,
-            _activeIcon);
+            _activeIcon,
+            RestartFrom,
+            () => _startupItem.Checked,
+            SetStartupEnabled);
         _settingsForm.FormClosed += (_, _) =>
         {
             _overlayForm.SuppressedScreenRect = null;
@@ -150,9 +190,15 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _settingsForm.Show();
     }
 
-    private async void OnToggleStartup(object? sender, EventArgs e)
+    private void OnToggleStartup(object? sender, EventArgs e) => SetStartupEnabled(!_startupItem.Checked);
+
+    /// <summary>
+    /// 자동 실행 등록/해제. 트레이 메뉴와 설정 창이 함께 쓰며, 끝나면 양쪽 표시를 실제 상태로 맞춘다.
+    /// </summary>
+    private async void SetStartupEnabled(bool targetState)
     {
-        bool targetState = !_startupItem.Checked;
+        // 이미 변경 중이면 무시. 진행 중인 변경이 끝날 때 설정 창도 실제 상태로 맞춰진다
+        if (!_startupItem.Enabled) return;
 
         // 마우스 훅이 동작 중인 UI 스레드를 막지 않도록 백그라운드에서 실행
         _startupItem.Enabled = false;
@@ -169,7 +215,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             _startupItem.Checked = targetState;
         }
-        else
+
+        if (_settingsForm is not null && !_settingsForm.IsDisposed)
+        {
+            _settingsForm.SetStartupState(_startupItem.Checked);
+        }
+
+        if (!ok)
         {
             MessageBox.Show(
                 $"자동 실행 설정 변경에 실패했습니다.\n{error}",
@@ -177,6 +229,50 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
         }
+    }
+
+    /// <summary>
+    /// 설치 후 새 경로의 실행 파일로 재시작한다.
+    /// 현재 프로세스를 먼저 정리(커서 복원, 설정 저장)해야 새 프로세스가 원래 커서 크기를 올바르게 기억한다.
+    /// </summary>
+    private void RestartFrom(string exePath)
+    {
+        Cleanup();
+        Program.ReleaseMutexForRestart();
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = exePath,
+                UseShellExecute = true,
+                Verb = "runas"
+            });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                $"설치된 bandi를 실행하지 못했습니다. 직접 실행해 주세요.\n{exePath}\n\n{ex.Message}",
+                "bandi",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+        }
+
+        ExitThread();
+    }
+
+    /// <summary>
+    /// 화면 배율이나 해상도가 바뀌면 커서 픽셀 크기가 달라지므로 색칠한 커서를 다시 만든다.
+    /// </summary>
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        if (_cleanedUp) return;
+
+        Color color = _settings.GetCursorColor();
+        int size = _settings.CursorBaseSize;
+        if (!CursorColorManager.IsTint(color)) return;
+
+        Task.Run(() => CursorColorManager.Apply(color, size));
     }
 
     private void OnExit(object? sender, EventArgs e)
@@ -231,6 +327,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _cleanedUp = true;
 
         _trayIcon.Visible = false;
+        _singleClickTimer.Stop();
+        _singleClickTimer.Dispose();
         _hotkeyManager.Dispose();
         _mouseHook.Dispose();
         _overlayForm.StopOverlay();
@@ -240,6 +338,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _activeIcon.Dispose();
         _inactiveIcon.Dispose();
 
+        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        CursorColorManager.Shutdown();
         RestoreCursorSize();
     }
 
@@ -286,7 +386,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
         finally
         {
-            NativeMethods.DeleteObject(hIcon);
+            NativeMethods.DestroyIcon(hIcon);
         }
     }
 

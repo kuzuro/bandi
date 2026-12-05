@@ -8,9 +8,14 @@ namespace Bandi;
 /// </summary>
 internal sealed class OverlayForm : Form
 {
-    private const int CanvasSize = 320;
-    private const int HalfCanvas = CanvasSize / 2;
+    /// <summary>
+    /// 캔버스 반폭 최소값. 클릭 직후 커서가 움직여도 파동이 바로 잘리지 않도록 여유를 둔다.
+    /// </summary>
+    private const int MinHalfCanvas = 160;
     private const int RippleDurationMs = 360;
+    private const float RippleMaxPenWidth = 3.2f;
+
+    private int _halfCanvas = MinHalfCanvas;
 
     private readonly AppSettings _settings;
     private readonly System.Windows.Forms.Timer _renderTimer;
@@ -39,7 +44,7 @@ internal sealed class OverlayForm : Form
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
-        Size = new Size(CanvasSize, CanvasSize);
+        Size = new Size(MinHalfCanvas * 2, MinHalfCanvas * 2);
         TopMost = true;
 
         if (NativeMethods.GetCursorPos(out var pt))
@@ -189,7 +194,17 @@ internal sealed class OverlayForm : Form
         _needsRender = false;
         long now = Environment.TickCount64;
 
-        _cachedBitmap ??= new Bitmap(CanvasSize, CanvasSize, PixelFormat.Format32bppArgb);
+        // 반지름이 커지면 파동이 잘리지 않도록 캔버스도 함께 키운다
+        int radius = Math.Clamp(_settings.HighlightRadius, 12, 120);
+        _halfCanvas = Math.Max(
+            MinHalfCanvas,
+            (int)Math.Ceiling(GetRippleRadius(radius, 1f) + RippleMaxPenWidth));
+        int canvasSize = _halfCanvas * 2;
+        if (_cachedBitmap is null || _cachedBitmap.Width != canvasSize)
+        {
+            _cachedBitmap?.Dispose();
+            _cachedBitmap = new Bitmap(canvasSize, canvasSize, PixelFormat.Format32bppArgb);
+        }
         using (Graphics g = Graphics.FromImage(_cachedBitmap))
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -201,17 +216,21 @@ internal sealed class OverlayForm : Form
             bool suppressed = SuppressedScreenRect.HasValue && SuppressedScreenRect.Value.Contains(_cursorPos);
             if (!suppressed)
             {
-                DrawEffects(g, now);
+                DrawEffects(g, now, radius);
             }
         }
 
         ApplyLayeredBitmap(_cachedBitmap);
     }
 
-    private void DrawEffects(Graphics g, long now)
-    {
-        int radius = Math.Clamp(_settings.HighlightRadius, 12, 120);
+    /// <summary>
+    /// 클릭 파동의 현재 반지름. eased는 0(시작)~1(끝). 설정 창 미리보기와 같은 공식을 쓴다.
+    /// </summary>
+    internal static float GetRippleRadius(float highlightRadius, float eased)
+        => highlightRadius * 0.6f + eased * (highlightRadius * 1.15f + 24f);
 
+    private void DrawEffects(Graphics g, long now, int radius)
+    {
         // 1. 커서 주변 반투명 원형 하이라이트
         if (_settings.HighlightEnabled)
         {
@@ -219,7 +238,7 @@ internal sealed class OverlayForm : Form
             Color baseColor = _settings.GetHighlightColor();
 
             using var brush = new SolidBrush(Color.FromArgb(alpha, baseColor));
-            g.FillEllipse(brush, HalfCanvas - radius, HalfCanvas - radius, radius * 2f, radius * 2f);
+            g.FillEllipse(brush, _halfCanvas - radius, _halfCanvas - radius, radius * 2f, radius * 2f);
         }
 
         // 2. 클릭 파동 애니메이션
@@ -235,11 +254,11 @@ internal sealed class OverlayForm : Form
 
             float progress = (float)elapsed / RippleDurationMs;
             float eased = 1f - (1f - progress) * (1f - progress);
-            float rippleRadius = radius * 0.6f + eased * (radius * 1.15f + 24f);
+            float rippleRadius = GetRippleRadius(radius, eased);
             int rippleAlpha = (int)(220 * (1f - progress));
 
-            float cx = HalfCanvas + (ripple.ScreenPos.X - _cursorPos.X);
-            float cy = HalfCanvas + (ripple.ScreenPos.Y - _cursorPos.Y);
+            float cx = _halfCanvas + (ripple.ScreenPos.X - _cursorPos.X);
+            float cy = _halfCanvas + (ripple.ScreenPos.Y - _cursorPos.Y);
 
             Color rippleColor = ripple.Button switch
             {
@@ -248,7 +267,7 @@ internal sealed class OverlayForm : Form
                 _ => _settings.GetLeftClickColor()
             };
 
-            using var pen = new Pen(Color.FromArgb(rippleAlpha, rippleColor), 3.2f * (1f - progress * 0.5f));
+            using var pen = new Pen(Color.FromArgb(rippleAlpha, rippleColor), RippleMaxPenWidth * (1f - progress * 0.5f));
             g.DrawEllipse(pen, cx - rippleRadius, cy - rippleRadius, rippleRadius * 2f, rippleRadius * 2f);
         }
     }
@@ -269,8 +288,8 @@ internal sealed class OverlayForm : Form
             var sourcePoint = new NativeMethods.POINT { X = 0, Y = 0 };
             var topPos = new NativeMethods.POINT
             {
-                X = _cursorPos.X - HalfCanvas,
-                Y = _cursorPos.Y - HalfCanvas
+                X = _cursorPos.X - _halfCanvas,
+                Y = _cursorPos.Y - _halfCanvas
             };
             var blend = new NativeMethods.BLENDFUNCTION
             {

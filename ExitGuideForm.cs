@@ -222,7 +222,7 @@ internal sealed class ExitGuideForm : Form
             }
 
             // 하단 팁
-            g.DrawString("팁: 트레이 아이콘 좌클릭 = 강조 켜기/끄기  |  가운데 클릭 = 설정 열기", tipFont, subBrush, 16, 294);
+            g.DrawString("팁: 트레이 아이콘 좌클릭 = 강조 켜기/끄기  |  더블클릭 = 설정 열기", tipFont, subBrush, 16, 294);
         }
 
         protected override void Dispose(bool disposing)

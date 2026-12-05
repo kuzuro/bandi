@@ -21,9 +21,13 @@ internal sealed class MouseHook : IDisposable
         _hookCallback = HookCallback;
     }
 
-    public void Start()
+    /// <summary>
+    /// 전역 마우스 훅을 등록한다.
+    /// </summary>
+    /// <returns>등록되어 있으면 true. Windows가 훅 등록을 거부하면 false.</returns>
+    public bool Start()
     {
-        if (_hookHandle != IntPtr.Zero) return;
+        if (_hookHandle != IntPtr.Zero) return true;
 
         using Process currentProcess = Process.GetCurrentProcess();
         using ProcessModule? mainModule = currentProcess.MainModule;
@@ -34,6 +38,8 @@ internal sealed class MouseHook : IDisposable
             _hookCallback,
             moduleHandle,
             0);
+
+        return _hookHandle != IntPtr.Zero;
     }
 
     public void Stop()

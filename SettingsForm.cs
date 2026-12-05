@@ -29,15 +29,22 @@ internal sealed class SettingsForm : Form
         Color.FromArgb(255, 235, 90, 165)   // 분홍
     ];
 
+    /// <summary>커서 색상 프리셋. 맨 앞 흰색은 "변경 안 함"(Windows 기본 커서)</summary>
+    private static readonly Color[] CursorPresetColors = [Color.White, .. PresetColors];
+
     private readonly AppSettings _settings;
     private readonly Action _onSettingsChanged;
     private readonly Action<Rectangle?>? _onPreviewRectChanged;
+    private readonly Action<string>? _onRestartRequested;
+    private readonly Func<bool>? _isStartupEnabled;
+    private readonly Action<bool>? _onStartupRequested;
 
     // 편집 중인 임시 값(적용/확인 시에만 실제 반영)
     private bool _draftHighlightEnabled;
     private bool _draftClickEffectEnabled;
     private bool _draftHotkeysEnabled;
     private bool _draftExcludeFromCapture;
+    private bool _draftStartupEnabled;
     private int _draftCursorSize;
     private int _draftHighlightRadius;
     private int _draftHighlightAlpha;
@@ -45,11 +52,13 @@ internal sealed class SettingsForm : Form
     private Color _draftLeftClickColor;
     private Color _draftRightClickColor;
     private Color _draftMiddleClickColor;
+    private Color _draftCursorColor;
 
     private readonly Win11ToggleSwitch _tglHighlight;
     private readonly Win11ToggleSwitch _tglClickEffect;
     private readonly Win11ToggleSwitch _tglHotkeys;
     private readonly Win11ToggleSwitch _tglExcludeCapture;
+    private readonly Win11ToggleSwitch _tglStartup;
 
     private readonly TrackBar _trkCursorSize;
     private readonly Label _lblCursorSizeValue;
@@ -58,6 +67,7 @@ internal sealed class SettingsForm : Form
     private readonly TrackBar _trkAlpha;
     private readonly Label _lblAlphaValue;
 
+    private readonly ColorRowControl _cursorColorRow;
     private readonly ColorRowControl _highlightColorRow;
     private readonly ColorRowControl _leftClickColorRow;
     private readonly ColorRowControl _rightClickColorRow;
@@ -70,13 +80,19 @@ internal sealed class SettingsForm : Form
         AppSettings settings,
         Action onSettingsChanged,
         Action<Rectangle?>? onPreviewRectChanged = null,
-        Icon? appIcon = null)
+        Icon? appIcon = null,
+        Action<string>? onRestartRequested = null,
+        Func<bool>? isStartupEnabled = null,
+        Action<bool>? onStartupRequested = null)
     {
         UiScaling.BeginLayout(this);
 
         _settings = settings;
         _onSettingsChanged = onSettingsChanged;
         _onPreviewRectChanged = onPreviewRectChanged;
+        _onRestartRequested = onRestartRequested;
+        _isStartupEnabled = isStartupEnabled;
+        _onStartupRequested = onStartupRequested;
         LoadDraftFromSettings();
 
         Text = "bandi 설정";
@@ -87,7 +103,7 @@ internal sealed class SettingsForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = WindowBg;
         Font = new Font("맑은 고딕", 9.5f);
-        ClientSize = new Size(960, 726);
+        ClientSize = new Size(960, 814);
 
         const int marginX = 16;
         const int leftWidth = 428;
@@ -123,21 +139,23 @@ internal sealed class SettingsForm : Form
 
         y += 52;
 
-        // 카드 1: 동작 및 단축키 (높이 198)
+        // 카드 1: 동작 및 단축키 (높이 246)
         var cardFeatures = new FluentCardPanel
         {
             Location = new Point(marginX, y),
-            Size = new Size(leftWidth, 198)
+            Size = new Size(leftWidth, 246)
         };
         Controls.Add(cardFeatures);
 
         _tglHighlight = AddToggleRow(cardFeatures, 6, "원형 하이라이트 사용", "단축키 Ctrl + Shift + H로 켜고 끕니다", _draftHighlightEnabled);
         AddDivider(cardFeatures, 51, leftWidth);
-        _tglClickEffect = AddToggleRow(cardFeatures, 54, "클릭 파동 효과 사용", "좌/우/가운데 클릭을 서로 다른 색상으로 표시", _draftClickEffectEnabled);
+        _tglClickEffect = AddToggleRow(cardFeatures, 54, "클릭 파동 효과 사용", "좌/우/휠 클릭을 서로 다른 색상으로 표시", _draftClickEffectEnabled);
         AddDivider(cardFeatures, 99, leftWidth);
         _tglHotkeys = AddToggleRow(cardFeatures, 102, "전역 단축키 활성화", "다른 앱을 사용 중일 때도 단축키가 동작합니다", _draftHotkeysEnabled);
         AddDivider(cardFeatures, 147, leftWidth);
         _tglExcludeCapture = AddToggleRow(cardFeatures, 150, "화면 캡처에서 제외", "스크린샷이나 화면 녹화에 강조 효과가 찍히지 않습니다", _draftExcludeFromCapture);
+        AddDivider(cardFeatures, 195, leftWidth);
+        _tglStartup = AddToggleRow(cardFeatures, 198, "윈도우 시작 시 자동 실행", "로그온하면 bandi가 자동으로 시작됩니다", _draftStartupEnabled);
 
         y += cardFeatures.Height + 10;
 
@@ -192,39 +210,47 @@ internal sealed class SettingsForm : Form
 
         y += cardSizes.Height + 10;
 
-        // 카드 3: 원클릭 색상 설정 (높이 168)
+        // 카드 3: 원클릭 색상 설정 (높이 208)
         var cardColors = new FluentCardPanel
         {
             Location = new Point(marginX, y),
-            Size = new Size(leftWidth, 168)
+            Size = new Size(leftWidth, 208)
         };
         Controls.Add(cardColors);
 
-        _highlightColorRow = new ColorRowControl(cardColors, 10, "강조 원", _draftHighlightColor, PresetColors, c =>
+        _cursorColorRow = new ColorRowControl(cardColors, 10, "커서", _draftCursorColor, CursorPresetColors, c =>
         {
-            _draftHighlightColor = c;
+            _draftCursorColor = c;
             UpdatePreview();
         });
 
         AddDivider(cardColors, 45, leftWidth);
 
-        _leftClickColorRow = new ColorRowControl(cardColors, 50, "좌클릭", _draftLeftClickColor, PresetColors, c =>
+        _highlightColorRow = new ColorRowControl(cardColors, 50, "강조 원", _draftHighlightColor, PresetColors, c =>
         {
-            _draftLeftClickColor = c;
+            _draftHighlightColor = c;
             UpdatePreview();
         });
 
         AddDivider(cardColors, 85, leftWidth);
 
-        _rightClickColorRow = new ColorRowControl(cardColors, 90, "우클릭", _draftRightClickColor, PresetColors, c =>
+        _leftClickColorRow = new ColorRowControl(cardColors, 90, "좌클릭", _draftLeftClickColor, PresetColors, c =>
         {
-            _draftRightClickColor = c;
+            _draftLeftClickColor = c;
             UpdatePreview();
         });
 
         AddDivider(cardColors, 125, leftWidth);
 
-        _middleClickColorRow = new ColorRowControl(cardColors, 130, "가운데", _draftMiddleClickColor, PresetColors, c =>
+        _rightClickColorRow = new ColorRowControl(cardColors, 130, "우클릭", _draftRightClickColor, PresetColors, c =>
+        {
+            _draftRightClickColor = c;
+            UpdatePreview();
+        });
+
+        AddDivider(cardColors, 165, leftWidth);
+
+        _middleClickColorRow = new ColorRowControl(cardColors, 170, "휠클릭", _draftMiddleClickColor, PresetColors, c =>
         {
             _draftMiddleClickColor = c;
             UpdatePreview();
@@ -232,9 +258,9 @@ internal sealed class SettingsForm : Form
 
         y += cardColors.Height + 14;
 
-        // 좌측 하단 버튼: [취소] (미설치 시 [PC에 설치]), 우측 끝 [적용] [확인]
+        // 하단 버튼: 좌측 [PC에 설치] (미설치 시만), 우측 끝 [취소] [적용] [확인]
         var btnCancel = CreateActionButton("취소", isPrimary: false);
-        btnCancel.Location = new Point(marginX, y);
+        btnCancel.Location = new Point(marginX + leftWidth - 260, y);
         btnCancel.Click += (_, _) => Close();
         Controls.Add(btnCancel);
 
@@ -242,10 +268,10 @@ internal sealed class SettingsForm : Form
         {
             var btnInstall = CreateActionButton("PC에 설치", isPrimary: false);
             btnInstall.Size = new Size(92, 32);
-            btnInstall.Location = new Point(marginX + 88, y);
+            btnInstall.Location = new Point(marginX, y);
             btnInstall.ForeColor = AccentBlue;
             btnInstall.FlatAppearance.BorderColor = AccentBlue;
-            btnInstall.Click += (_, _) => InstallToProgramFiles();
+            btnInstall.Click += (_, _) => InstallToProgramFiles(btnInstall);
             Controls.Add(btnInstall);
         }
 
@@ -266,7 +292,7 @@ internal sealed class SettingsForm : Form
         // 우측 전체 영역: 인터랙티브 테스트 미리보기 카드 (가로 넓게 확장)
         const int rightX = marginX + leftWidth + 14;
         const int rightWidth = 486;
-        const int rightHeight = 694;
+        const int rightHeight = 782;
 
         var cardPreview = new FluentCardPanel
         {
@@ -286,7 +312,7 @@ internal sealed class SettingsForm : Form
 
         cardPreview.Controls.Add(new Label
         {
-            Text = "아래 영역에서 마우스를 움직이고 좌/우/가운데 클릭해 보세요.",
+            Text = "아래 영역에서 마우스를 움직이고 좌/우/휠 클릭해 보세요.",
             Font = new Font("맑은 고딕", 8.4f),
             ForeColor = TextSecondary,
             Location = new Point(16, 36),
@@ -324,6 +350,8 @@ internal sealed class SettingsForm : Form
         _draftClickEffectEnabled = _settings.ClickEffectEnabled;
         _draftHotkeysEnabled = _settings.HotkeysEnabled;
         _draftExcludeFromCapture = _settings.ExcludeFromCapture;
+        // 자동 실행은 설정 파일이 아니라 작업 스케줄러에 있으므로 트레이가 아는 현재 상태를 받아 온다
+        _draftStartupEnabled = _isStartupEnabled?.Invoke() ?? false;
         _draftCursorSize = Math.Clamp(_settings.CursorBaseSize, CursorSizeManager.MinSize, CursorSizeManager.MaxSize);
         _draftHighlightRadius = Math.Clamp(_settings.HighlightRadius, 12, 120);
         _draftHighlightAlpha = Math.Clamp(_settings.HighlightAlpha, 10, 220);
@@ -331,11 +359,18 @@ internal sealed class SettingsForm : Form
         _draftLeftClickColor = _settings.GetLeftClickColor();
         _draftRightClickColor = _settings.GetRightClickColor();
         _draftMiddleClickColor = _settings.GetMiddleClickColor();
+        _draftCursorColor = _settings.GetCursorColor();
     }
 
-    private void CommitDraftToSettings()
+    /// <param name="applySystemChanges">
+    /// false면 커서 크기·색상은 설정 파일에만 기록하고 자동 실행도 바꾸지 않는다. 설치 후 재시작하는 경우
+    /// 종료 시 커서 복원과 백그라운드 커서 변경이 겹쳐 원래 크기를 잃지 않도록 새 프로세스가 적용하게 두고,
+    /// 자동 실행은 설치 흐름이 새 경로 기준으로 직접 처리한다.
+    /// </param>
+    private void CommitDraftToSettings(bool applySystemChanges = true)
     {
         bool cursorSizeChanged = _settings.CursorBaseSize != _draftCursorSize;
+        bool cursorColorChanged = _settings.CursorColorArgb != _draftCursorColor.ToArgb();
 
         _settings.HighlightEnabled = _draftHighlightEnabled;
         _settings.ClickEffectEnabled = _draftClickEffectEnabled;
@@ -348,15 +383,35 @@ internal sealed class SettingsForm : Form
         _settings.LeftClickColorArgb = _draftLeftClickColor.ToArgb();
         _settings.RightClickColorArgb = _draftRightClickColor.ToArgb();
         _settings.MiddleClickColorArgb = _draftMiddleClickColor.ToArgb();
+        _settings.CursorColorArgb = _draftCursorColor.ToArgb();
 
         _settings.Save();
         _onSettingsChanged();
 
-        if (cursorSizeChanged)
+        if (applySystemChanges && _draftStartupEnabled != (_isStartupEnabled?.Invoke() ?? false))
+        {
+            // 작업 스케줄러 등록은 트레이가 백그라운드에서 처리하고, 끝나면 SetStartupState로 결과를 알려 준다
+            _onStartupRequested?.Invoke(_draftStartupEnabled);
+        }
+
+        if ((cursorSizeChanged || cursorColorChanged) && applySystemChanges)
         {
             int targetSize = _draftCursorSize;
+            Color targetColor = _draftCursorColor;
             Cursor = Cursors.WaitCursor;
-            Task.Run(() => CursorSizeManager.SetCursorSize(targetSize))
+            Task.Run(() =>
+                {
+                    if (cursorSizeChanged)
+                    {
+                        CursorSizeManager.SetCursorSize(targetSize);
+                    }
+
+                    // 크기 변경은 커서를 다시 불러와 색을 지우므로, 색을 쓰는 중이면 크기만 바뀌어도 다시 칠한다
+                    if (cursorColorChanged || CursorColorManager.IsTint(targetColor))
+                    {
+                        CursorColorManager.Apply(targetColor, targetSize);
+                    }
+                })
                 .ContinueWith(_ =>
                 {
                     if (!IsDisposed)
@@ -367,7 +422,7 @@ internal sealed class SettingsForm : Form
         }
     }
 
-    private void InstallToProgramFiles()
+    private async void InstallToProgramFiles(Button btnInstall)
     {
         DialogResult confirm = MessageBox.Show(
             $"bandi를 아래 경로에 설치하고 다시 실행할까요?\n\n{Installer.FixedInstallDir}",
@@ -387,33 +442,37 @@ internal sealed class SettingsForm : Form
             return;
         }
 
-        try
+        CommitDraftToSettings(applySystemChanges: false);
+
+        // 자동 실행을 설정 창 토글 상태에 맞추되, 켜는 경우 새 설치 경로로 등록.
+        // schtasks는 수 초 걸릴 수 있으므로 마우스 훅이 동작 중인 UI 스레드를 막지 않도록 백그라운드에서 실행
+        bool wantStartup = _draftStartupEnabled;
+        btnInstall.Enabled = false;
+        UseWaitCursor = true;
+        string? startupError = await Task.Run(() =>
         {
-            CommitDraftToSettings();
+            if (!wantStartup && !StartupManager.IsEnabled()) return null;
+            return StartupManager.SetEnabled(wantStartup, out string? error, targetExe)
+                ? null
+                : error ?? "알 수 없는 오류";
+        });
 
-            // 자동 실행이 켜져 있다면 새 설치 경로로 작업 스케줄러 갱신
-            if (StartupManager.IsEnabled())
-            {
-                StartupManager.SetEnabled(true, out _, targetExe);
-            }
+        if (IsDisposed) return;
+        UseWaitCursor = false;
 
-            Program.ReleaseMutexForRestart();
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = targetExe,
-                UseShellExecute = true,
-                Verb = "runas"
-            });
-            Application.Exit();
-        }
-        catch (Exception ex)
+        if (startupError is not null)
         {
             MessageBox.Show(
-                $"설치 중 오류가 발생했습니다.\n{ex.Message}",
-                "bandi - 설치 오류",
+                "설치는 완료되었지만 자동 실행 경로를 갱신하지 못했습니다.\n" +
+                $"트레이 메뉴에서 자동 실행을 껐다 켜 주세요.\n\n{startupError}",
+                "bandi - 설치",
                 MessageBoxButtons.OK,
-                MessageBoxIcon.Error);
+                MessageBoxIcon.Warning);
         }
+
+        // 창을 닫은 뒤 트레이가 정리(커서 복원 등) → 새 경로로 재실행 순서로 처리
+        Close();
+        _onRestartRequested?.Invoke(targetExe);
     }
 
     private void UpdatePreview()
@@ -427,7 +486,8 @@ internal sealed class SettingsForm : Form
             _draftHighlightColor,
             _draftLeftClickColor,
             _draftRightClickColor,
-            _draftMiddleClickColor);
+            _draftMiddleClickColor,
+            _draftCursorColor);
     }
 
     private static Button CreateActionButton(string text, bool isPrimary)
@@ -478,6 +538,7 @@ internal sealed class SettingsForm : Form
             _draftClickEffectEnabled = _tglClickEffect.Checked;
             _draftHotkeysEnabled = _tglHotkeys.Checked;
             _draftExcludeFromCapture = _tglExcludeCapture.Checked;
+            _draftStartupEnabled = _tglStartup.Checked;
             UpdatePreview();
         };
         parent.Controls.Add(toggle);
@@ -571,16 +632,37 @@ internal sealed class SettingsForm : Form
         });
     }
 
+    /// <summary>
+    /// 자동 실행 변경이 끝났거나 트레이 메뉴에서 바뀌었을 때 토글만 실제 상태로 맞춘다. 다른 편집 중인 값은 유지.
+    /// </summary>
+    public void SetStartupState(bool enabled)
+    {
+        _isSyncing = true;
+        try
+        {
+            _draftStartupEnabled = enabled;
+            _tglStartup.Checked = enabled;
+        }
+        finally
+        {
+            _isSyncing = false;
+        }
+    }
+
     public void SyncFromSettings()
     {
         _isSyncing = true;
         try
         {
+            // 자동 실행은 변경이 백그라운드로 진행 중일 수 있어 여기서 되돌리지 않고 SetStartupState로만 맞춘다
+            bool startupDraft = _draftStartupEnabled;
             LoadDraftFromSettings();
+            _draftStartupEnabled = startupDraft;
             _tglHighlight.Checked = _draftHighlightEnabled;
             _tglClickEffect.Checked = _draftClickEffectEnabled;
             _tglHotkeys.Checked = _draftHotkeysEnabled;
             _tglExcludeCapture.Checked = _draftExcludeFromCapture;
+            _tglStartup.Checked = _draftStartupEnabled;
             _trkCursorSize.Value = _draftCursorSize;
             _trkRadius.Value = _draftHighlightRadius;
             _trkAlpha.Value = _draftHighlightAlpha;
@@ -591,6 +673,7 @@ internal sealed class SettingsForm : Form
             _leftClickColorRow.SetSelectedColor(_draftLeftClickColor);
             _rightClickColorRow.SetSelectedColor(_draftRightClickColor);
             _middleClickColorRow.SetSelectedColor(_draftMiddleClickColor);
+            _cursorColorRow.SetSelectedColor(_draftCursorColor);
             UpdatePreview();
         }
         finally
@@ -625,14 +708,26 @@ internal sealed class SettingsForm : Form
         private Color _leftClickColor = Color.OrangeRed;
         private Color _rightClickColor = Color.DodgerBlue;
         private Color _middleClickColor = Color.MediumSeaGreen;
+        private Color _cursorColor = Color.White;
 
         private bool _mouseInside;
         private Point _mousePos;
+
+        /// <summary>
+        /// 미리보기 안에서 실제 마우스 커서를 숨기는 투명 커서.
+        /// 미리보기가 그리는 커서(크기·색상 반영)만 보이게 한다. 프로세스 수명 동안 하나만 만들어 재사용.
+        /// </summary>
+        private static readonly Lazy<Cursor> HiddenCursor = new(() =>
+        {
+            using var blank = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            return new Cursor(blank.GetHicon());
+        });
 
         public PreviewCanvasPanel()
         {
             BackColor = Color.FromArgb(247, 248, 251);
             DoubleBuffered = true;
+            Cursor = HiddenCursor.Value;
 
             _animTimer = new System.Windows.Forms.Timer { Interval = 16 };
             _animTimer.Tick += (_, _) =>
@@ -657,7 +752,8 @@ internal sealed class SettingsForm : Form
             Color highlightColor,
             Color leftClickColor,
             Color rightClickColor,
-            Color middleClickColor)
+            Color middleClickColor,
+            Color cursorColor)
         {
             _highlightEnabled = highlightEnabled;
             _clickEnabled = clickEnabled;
@@ -668,6 +764,7 @@ internal sealed class SettingsForm : Form
             _leftClickColor = leftClickColor;
             _rightClickColor = rightClickColor;
             _middleClickColor = middleClickColor;
+            _cursorColor = cursorColor;
             Invalidate();
         }
 
@@ -755,7 +852,7 @@ internal sealed class SettingsForm : Form
 
                 float progress = (float)elapsed / RippleDurationMs;
                 float eased = 1f - (1f - progress) * (1f - progress);
-                float rippleRadius = _radius * 0.6f + eased * (_radius * 1.15f + 24f);
+                float rippleRadius = OverlayForm.GetRippleRadius(_radius, eased);
                 int rippleAlpha = (int)(220 * (1f - progress));
 
                 Color rippleColor = ripple.Button switch
@@ -770,7 +867,7 @@ internal sealed class SettingsForm : Form
 
             // 커서 크기 비율 미리보기 (32~256px -> 20~96px 스케일)
             float cursorScale = 20f + (_cursorSize - 32f) / (256f - 32f) * 76f;
-            DrawCursorArrow(g, cx, cy, cursorScale);
+            DrawCursorArrow(g, cx, cy, cursorScale, _cursorColor);
 
             // 하단 상태 바
             var footerRect = new Rectangle(1, Height - 38, Width - 2, 37);
@@ -789,7 +886,7 @@ internal sealed class SettingsForm : Form
             g.DrawString(status, infoFont, infoBrush, 12, Height - 27);
         }
 
-        private static void DrawCursorArrow(Graphics g, float x, float y, float size)
+        private static void DrawCursorArrow(Graphics g, float x, float y, float size, Color fill)
         {
             PointF[] pts =
             [
@@ -801,7 +898,8 @@ internal sealed class SettingsForm : Form
                 new PointF(x + size * 0.43f, y + size * 0.67f),
                 new PointF(x + size * 0.76f, y + size * 0.67f)
             ];
-            g.FillPolygon(Brushes.White, pts);
+            using var fillBrush = new SolidBrush(fill);
+            g.FillPolygon(fillBrush, pts);
             using var pen = new Pen(Color.FromArgb(40, 40, 40), 1.5f);
             g.DrawPolygon(pen, pts);
         }
@@ -825,11 +923,30 @@ internal sealed class SettingsForm : Form
             DoubleBuffered = true;
         }
 
+        private int CornerRadius => (int)Math.Round(8 * DeviceDpi / 96f);
+
+        /// <summary>
+        /// 둥근 모서리 바깥은 창 배경색으로 칠해, 흰 사각 모서리가 테두리 밖으로 비치지 않게 한다.
+        /// </summary>
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            using (var outside = new SolidBrush(Parent?.BackColor ?? WindowBg))
+            {
+                g.FillRectangle(outside, ClientRectangle);
+            }
+
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using GraphicsPath path = CreateRoundedRect(new Rectangle(0, 0, Width - 1, Height - 1), CornerRadius);
+            using var fill = new SolidBrush(BackColor);
+            g.FillPath(fill, path);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using GraphicsPath path = CreateRoundedRect(new Rectangle(0, 0, Width - 1, Height - 1), 8);
+            using GraphicsPath path = CreateRoundedRect(new Rectangle(0, 0, Width - 1, Height - 1), CornerRadius);
             using var pen = new Pen(CardBorder, 1f);
             e.Graphics.DrawPath(pen, path);
         }
@@ -965,6 +1082,13 @@ internal sealed class SettingsForm : Form
 
             using var brush = new SolidBrush(CircleColor);
             g.FillEllipse(brush, 5, 5, size.Width - 11, size.Height - 11);
+
+            // 흰색처럼 밝은 색은 흰 카드 배경과 구분되도록 테두리 표시
+            if (CircleColor.GetBrightness() > 0.9f)
+            {
+                using var outline = new Pen(Color.FromArgb(190, 190, 190), 1f);
+                g.DrawEllipse(outline, 5, 5, size.Width - 11, size.Height - 11);
+            }
         }
     }
 
@@ -1002,6 +1126,7 @@ internal sealed class SettingsForm : Form
             };
             parent.Controls.Add(_customPreview);
 
+            var tooltip = new ToolTip();
             _swatches = new ColorCircleButton[presets.Length];
             int x = 108;
             for (int i = 0; i < presets.Length; i++)
@@ -1017,6 +1142,10 @@ internal sealed class SettingsForm : Form
                     SetSelectedColor(c);
                     onSelected(c);
                 };
+                if (c.ToArgb() == CursorColorManager.NoTint.ToArgb())
+                {
+                    tooltip.SetToolTip(btn, "기본 (Windows 커서 그대로)");
+                }
                 parent.Controls.Add(btn);
                 _swatches[i] = btn;
                 x += 29;
@@ -1026,7 +1155,6 @@ internal sealed class SettingsForm : Form
             {
                 Location = new Point(parent.Width - 46, top + 1)
             };
-            var tooltip = new ToolTip();
             tooltip.SetToolTip(btnCustom, "다른 색상 선택");
             btnCustom.Click += (_, _) =>
             {

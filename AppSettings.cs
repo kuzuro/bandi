@@ -45,11 +45,14 @@ internal sealed class AppSettings
     /// <summary>우클릭 파동 색상(기본: 파란색)</summary>
     public int RightClickColorArgb { get; set; } = Color.FromArgb(255, 65, 120, 245).ToArgb();
 
-    /// <summary>가운데 클릭 파동 색상(기본: 초록색)</summary>
+    /// <summary>휠 클릭 파동 색상(기본: 초록색)</summary>
     public int MiddleClickColorArgb { get; set; } = Color.FromArgb(255, 55, 185, 100).ToArgb();
 
     /// <summary>bandi 실행 중 적용할 시스템 커서 크기(32~256, 기본 32)</summary>
     public int CursorBaseSize { get; set; } = CursorSizeManager.DefaultSize;
+
+    /// <summary>bandi 실행 중 적용할 커서 채우기 색상(기본: 흰색 = 변경 안 함)</summary>
+    public int CursorColorArgb { get; set; } = Color.White.ToArgb();
 
     /// <summary>
     /// bandi가 커서 크기를 바꾸기 전 사용자의 원래 커서 크기.
@@ -57,8 +60,22 @@ internal sealed class AppSettings
     /// </summary>
     public int? OriginalCursorSize { get; set; }
 
-    /// <summary>설치 안내 건너뛰기 여부</summary>
-    public bool SkipInstallPrompt { get; set; } = false;
+    /// <summary>
+    /// 설치 안내를 다시 묻지 않을 실행 파일 경로 목록. 위치별로 기억하므로 새 버전을 다른 폴더에서 실행하면 다시 묻는다.
+    /// (이전 버전의 전역 값 SkipInstallPrompt는 더 이상 읽지 않으므로, 업데이트 후 한 번 다시 묻는다)
+    /// </summary>
+    public List<string> SkipInstallPromptPaths { get; set; } = [];
+
+    public bool IsInstallPromptSkipped(string exePath)
+        => SkipInstallPromptPaths.Exists(p => string.Equals(p, exePath, StringComparison.OrdinalIgnoreCase));
+
+    public void SkipInstallPromptFor(string exePath)
+    {
+        if (!IsInstallPromptSkipped(exePath))
+        {
+            SkipInstallPromptPaths.Add(exePath);
+        }
+    }
 
     /// <summary>트레이 종료 안내 확인 여부</summary>
     public bool ExitGuideShown { get; set; } = false;
@@ -67,6 +84,7 @@ internal sealed class AppSettings
     public Color GetLeftClickColor() => Color.FromArgb(LeftClickColorArgb);
     public Color GetRightClickColor() => Color.FromArgb(RightClickColorArgb);
     public Color GetMiddleClickColor() => Color.FromArgb(MiddleClickColorArgb);
+    public Color GetCursorColor() => Color.FromArgb(CursorColorArgb);
 
     public static AppSettings Load()
     {
@@ -96,7 +114,11 @@ internal sealed class AppSettings
         {
             Directory.CreateDirectory(SettingsDir);
             string json = JsonSerializer.Serialize(this, JsonOptions);
-            File.WriteAllText(SettingsFile, json);
+
+            // 임시 파일에 쓴 뒤 교체: 저장 도중 종료되어도 기존 설정 파일(원래 커서 크기 포함)이 깨지지 않음
+            string tempFile = SettingsFile + ".tmp";
+            File.WriteAllText(tempFile, json);
+            File.Move(tempFile, SettingsFile, overwrite: true);
         }
         catch
         {

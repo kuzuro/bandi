@@ -55,8 +55,11 @@ internal static class Program
         {
             AppSettings settings = AppSettings.Load();
 
-            // 1단계: 고정 설치 경로가 아닌 곳에서 실행 중일 때 설치 여부 확인
-            if (!Installer.IsRunningFromInstallDir() && !settings.SkipInstallPrompt)
+            // 1단계: 고정 설치 경로가 아닌 곳에서 실행 중일 때 설치 여부 확인 ('다시 묻지 않기'는 실행 파일 위치별)
+            string currentExe = Environment.ProcessPath is { Length: > 0 } processPath
+                ? Path.GetFullPath(processPath)
+                : string.Empty;
+            if (!Installer.IsRunningFromInstallDir() && !settings.IsInstallPromptSkipped(currentExe))
             {
                 using var installForm = new InstallPromptForm();
                 DialogResult result = installForm.ShowDialog();
@@ -76,7 +79,7 @@ internal static class Program
 
                 if (installForm.DontAskAgain)
                 {
-                    settings.SkipInstallPrompt = true;
+                    settings.SkipInstallPromptFor(currentExe);
                     settings.Save();
                 }
             }
