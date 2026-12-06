@@ -13,6 +13,7 @@ internal sealed class InstallPromptForm : Form
     private readonly RadioButton _radRunPortable;
     private readonly RadioButton _radInstall;
     private readonly CheckBox _chkDontAskAgain;
+    private readonly CheckBox _chkDesktopShortcut;
 
     /// <summary>설치 후 새 경로에서 실행하기로 선택된 실행 파일 경로 (설치 안 함이면 null)</summary>
     public string? InstalledExecutablePath { get; private set; }
@@ -34,7 +35,7 @@ internal sealed class InstallPromptForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = WindowBg;
         Font = new Font("맑은 고딕", 9.5f);
-        ClientSize = new Size(480, 278);
+        ClientSize = new Size(480, 304);
 
         var picIcon = new PictureBox
         {
@@ -67,7 +68,7 @@ internal sealed class InstallPromptForm : Form
         {
             BackColor = Color.White,
             Location = new Point(20, 74),
-            Size = new Size(440, 134),
+            Size = new Size(440, 160),
             BorderStyle = BorderStyle.FixedSingle
         };
         Controls.Add(card);
@@ -103,23 +104,40 @@ internal sealed class InstallPromptForm : Form
             AutoSize = true
         });
 
+        _chkDesktopShortcut = new CheckBox
+        {
+            Text = "바탕화면 바로가기 아이콘 생성",
+            Checked = true,
+            Enabled = false,
+            Font = new Font("맑은 고딕", 8.8f),
+            ForeColor = TextPrimary,
+            Location = new Point(36, 110),
+            AutoSize = true
+        };
+        card.Controls.Add(_chkDesktopShortcut);
+
         _chkDontAskAgain = new CheckBox
         {
             Text = "이 위치에서 실행할 때 다시 묻지 않기",
             Font = new Font("맑은 고딕", 8.8f),
             ForeColor = TextSecondary,
-            Location = new Point(22, 232),
+            Location = new Point(22, 258),
             AutoSize = true
         };
         Controls.Add(_chkDontAskAgain);
 
-        _radRunPortable.CheckedChanged += (_, _) => _chkDontAskAgain.Enabled = _radRunPortable.Checked;
-        _radInstall.CheckedChanged += (_, _) => _chkDontAskAgain.Enabled = _radRunPortable.Checked;
+        void UpdateOptionStates()
+        {
+            _chkDontAskAgain.Enabled = _radRunPortable.Checked;
+            _chkDesktopShortcut.Enabled = _radInstall.Checked;
+        }
+        _radRunPortable.CheckedChanged += (_, _) => UpdateOptionStates();
+        _radInstall.CheckedChanged += (_, _) => UpdateOptionStates();
 
         var btnConfirm = new Button
         {
             Text = "확인",
-            Location = new Point(360, 226),
+            Location = new Point(360, 252),
             Size = new Size(100, 34),
             FlatStyle = FlatStyle.Flat,
             Font = new Font("맑은 고딕", 9.5f, FontStyle.Bold),
@@ -154,6 +172,17 @@ internal sealed class InstallPromptForm : Form
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
             return;
+        }
+
+        if (_chkDesktopShortcut.Checked && targetExe is not null
+            && !ShortcutManager.CreateDesktopShortcut(targetExe, out string? shortcutError))
+        {
+            // 설치 자체는 끝났으므로 안내만 하고 계속 진행
+            MessageBox.Show(
+                $"설치는 완료되었지만 바탕화면 바로가기를 만들지 못했습니다.\n설정 창에서 다시 시도해 주세요.\n\n{shortcutError}",
+                "bandi - 설치",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
         }
 
         InstalledExecutablePath = targetExe;

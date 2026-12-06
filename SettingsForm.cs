@@ -45,6 +45,7 @@ internal sealed class SettingsForm : Form
     private bool _draftHotkeysEnabled;
     private bool _draftExcludeFromCapture;
     private bool _draftStartupEnabled;
+    private bool _draftDesktopShortcut;
     private int _draftCursorSize;
     private int _draftHighlightRadius;
     private int _draftHighlightAlpha;
@@ -59,6 +60,7 @@ internal sealed class SettingsForm : Form
     private readonly Win11ToggleSwitch _tglHotkeys;
     private readonly Win11ToggleSwitch _tglExcludeCapture;
     private readonly Win11ToggleSwitch _tglStartup;
+    private readonly Win11ToggleSwitch _tglDesktopShortcut;
 
     private readonly TrackBar _trkCursorSize;
     private readonly Label _lblCursorSizeValue;
@@ -103,7 +105,7 @@ internal sealed class SettingsForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = WindowBg;
         Font = new Font("맑은 고딕", 9.5f);
-        ClientSize = new Size(960, 814);
+        ClientSize = new Size(960, 862);
 
         const int marginX = 16;
         const int leftWidth = 428;
@@ -139,11 +141,11 @@ internal sealed class SettingsForm : Form
 
         y += 52;
 
-        // 카드 1: 동작 및 단축키 (높이 246)
+        // 카드 1: 동작 및 단축키 (높이 294)
         var cardFeatures = new FluentCardPanel
         {
             Location = new Point(marginX, y),
-            Size = new Size(leftWidth, 246)
+            Size = new Size(leftWidth, 294)
         };
         Controls.Add(cardFeatures);
 
@@ -156,6 +158,8 @@ internal sealed class SettingsForm : Form
         _tglExcludeCapture = AddToggleRow(cardFeatures, 150, "화면 캡처에서 제외", "스크린샷이나 화면 녹화에 강조 효과가 찍히지 않습니다", _draftExcludeFromCapture);
         AddDivider(cardFeatures, 195, leftWidth);
         _tglStartup = AddToggleRow(cardFeatures, 198, "윈도우 시작 시 자동 실행", "로그온하면 bandi가 자동으로 시작됩니다", _draftStartupEnabled);
+        AddDivider(cardFeatures, 243, leftWidth);
+        _tglDesktopShortcut = AddToggleRow(cardFeatures, 246, "바탕화면 바로가기 아이콘", "현재 실행 중인 bandi로 바로가기를 만듭니다", _draftDesktopShortcut);
 
         y += cardFeatures.Height + 10;
 
@@ -292,7 +296,7 @@ internal sealed class SettingsForm : Form
         // 우측 전체 영역: 인터랙티브 테스트 미리보기 카드 (가로 넓게 확장)
         const int rightX = marginX + leftWidth + 14;
         const int rightWidth = 486;
-        const int rightHeight = 782;
+        const int rightHeight = 830;
 
         var cardPreview = new FluentCardPanel
         {
@@ -352,6 +356,8 @@ internal sealed class SettingsForm : Form
         _draftExcludeFromCapture = _settings.ExcludeFromCapture;
         // 자동 실행은 설정 파일이 아니라 작업 스케줄러에 있으므로 트레이가 아는 현재 상태를 받아 온다
         _draftStartupEnabled = _isStartupEnabled?.Invoke() ?? false;
+        // 바로가기도 설정 파일이 아니라 바탕화면 파일 존재 여부가 곧 상태
+        _draftDesktopShortcut = ShortcutManager.DesktopShortcutExists();
         _draftCursorSize = Math.Clamp(_settings.CursorBaseSize, CursorSizeManager.MinSize, CursorSizeManager.MaxSize);
         _draftHighlightRadius = Math.Clamp(_settings.HighlightRadius, 12, 120);
         _draftHighlightAlpha = Math.Clamp(_settings.HighlightAlpha, 10, 220);
@@ -392,6 +398,11 @@ internal sealed class SettingsForm : Form
         {
             // 작업 스케줄러 등록은 트레이가 백그라운드에서 처리하고, 끝나면 SetStartupState로 결과를 알려 준다
             _onStartupRequested?.Invoke(_draftStartupEnabled);
+        }
+
+        if (applySystemChanges)
+        {
+            ApplyDesktopShortcut(Environment.ProcessPath);
         }
 
         if ((cursorSizeChanged || cursorColorChanged) && applySystemChanges)
@@ -444,6 +455,9 @@ internal sealed class SettingsForm : Form
 
         CommitDraftToSettings(applySystemChanges: false);
 
+        // 바로가기는 새 설치 경로 기준으로 만든다. 기존 바로가기가 있으면 대상만 교체
+        ApplyDesktopShortcut(targetExe, forceRecreate: true);
+
         // 자동 실행을 설정 창 토글 상태에 맞추되, 켜는 경우 새 설치 경로로 등록.
         // schtasks는 수 초 걸릴 수 있으므로 마우스 훅이 동작 중인 UI 스레드를 막지 않도록 백그라운드에서 실행
         bool wantStartup = _draftStartupEnabled;
@@ -473,6 +487,57 @@ internal sealed class SettingsForm : Form
         // 창을 닫은 뒤 트레이가 정리(커서 복원 등) → 새 경로로 재실행 순서로 처리
         Close();
         _onRestartRequested?.Invoke(targetExe);
+    }
+
+    /// <summary>
+    /// 바로가기 토글 상태를 바탕화면에 반영한다. 토글이 실제 상태와 다를 때만 만들거나 지운다.
+    /// </summary>
+    /// <param name="forceRecreate">켜져 있으면 이미 있어도 다시 만든다 (설치로 실행 파일 경로가 바뀐 경우)</param>
+    private void ApplyDesktopShortcut(string? exePath, bool forceRecreate = false)
+    {
+        bool exists = ShortcutManager.DesktopShortcutExists();
+        bool ok = true;
+        string? error = null;
+
+        if (_draftDesktopShortcut && (!exists || forceRecreate))
+        {
+            if (string.IsNullOrWhiteSpace(exePath))
+            {
+                ok = false;
+                error = "실행 파일 경로를 확인할 수 없습니다.";
+            }
+            else
+            {
+                ok = ShortcutManager.CreateDesktopShortcut(exePath, out error);
+            }
+        }
+        else if (!_draftDesktopShortcut && exists)
+        {
+            ok = ShortcutManager.DeleteDesktopShortcut(out error);
+        }
+
+        if (ok) return;
+
+        SetDesktopShortcutState(ShortcutManager.DesktopShortcutExists());
+        MessageBox.Show(
+            $"바탕화면 바로가기 변경에 실패했습니다.\n{error}",
+            "bandi",
+            MessageBoxButtons.OK,
+            MessageBoxIcon.Error);
+    }
+
+    private void SetDesktopShortcutState(bool enabled)
+    {
+        _isSyncing = true;
+        try
+        {
+            _draftDesktopShortcut = enabled;
+            _tglDesktopShortcut.Checked = enabled;
+        }
+        finally
+        {
+            _isSyncing = false;
+        }
     }
 
     private void UpdatePreview()
@@ -539,6 +604,7 @@ internal sealed class SettingsForm : Form
             _draftHotkeysEnabled = _tglHotkeys.Checked;
             _draftExcludeFromCapture = _tglExcludeCapture.Checked;
             _draftStartupEnabled = _tglStartup.Checked;
+            _draftDesktopShortcut = _tglDesktopShortcut.Checked;
             UpdatePreview();
         };
         parent.Controls.Add(toggle);
@@ -655,14 +721,18 @@ internal sealed class SettingsForm : Form
         try
         {
             // 자동 실행은 변경이 백그라운드로 진행 중일 수 있어 여기서 되돌리지 않고 SetStartupState로만 맞춘다
+            // 바로가기는 CommitDraftToSettings 안에서 이 메서드가 불린 뒤에 반영되므로 편집 값을 유지한다
             bool startupDraft = _draftStartupEnabled;
+            bool shortcutDraft = _draftDesktopShortcut;
             LoadDraftFromSettings();
             _draftStartupEnabled = startupDraft;
+            _draftDesktopShortcut = shortcutDraft;
             _tglHighlight.Checked = _draftHighlightEnabled;
             _tglClickEffect.Checked = _draftClickEffectEnabled;
             _tglHotkeys.Checked = _draftHotkeysEnabled;
             _tglExcludeCapture.Checked = _draftExcludeFromCapture;
             _tglStartup.Checked = _draftStartupEnabled;
+            _tglDesktopShortcut.Checked = _draftDesktopShortcut;
             _trkCursorSize.Value = _draftCursorSize;
             _trkRadius.Value = _draftHighlightRadius;
             _trkAlpha.Value = _draftHighlightAlpha;
